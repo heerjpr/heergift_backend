@@ -1,0 +1,14 @@
+import mongoose from 'mongoose';
+const { Schema } = mongoose;
+const ref = (model, required = true) => ({ type: Schema.Types.ObjectId, ref: model, required });
+const str = (required = true) => ({ type: String, trim: true, required });
+const money = { type: Number, required: true, min: 0, validate: Number.isSafeInteger };
+const count = { type: Number, required: true, min: 0, validate: Number.isSafeInteger };
+const status = (values, initial) => ({ type: String, enum: values, default: initial });
+const slug = { type: String, required: true, trim: true, lowercase: true, unique: true, match: /^[a-z0-9]+(?:-[a-z0-9]+)*$/ };
+const address = new Schema({ name: str(), phone: str(), line1: str(), line2: str(false), city: str(), state: str(), postalCode: str(), country: {type:String, default:'IN'} }, {_id:false});
+const image = new Schema({ url: str(), publicId: str(false), alt: str(false) }, {_id:false});
+const item = new Schema({ product: ref('Product'), variant: ref('Variant', false), quantity: {...count,min:1}, customization: {message:{type:String,maxlength:500}, recipientName:str(false), selections:[{product:ref('Product'),quantity:{...count,min:1}}]} }, {_id:false});
+const schema = new Schema({code:{...str(),uppercase:true,unique:true}, type:status(['fixed','percentage'],'fixed'), value:money, minOrder:{...money,default:0}, maxDiscount:{type:Number,min:0,required:false,validate:v=>v==null||Number.isSafeInteger(v)}, startsAt:Date, expiresAt:Date, usageLimit:{type:Number,min:0,required:false,validate:v=>v==null||Number.isSafeInteger(v)}, used:{...count,default:0}, active:{type:Boolean,default:true}}, {timestamps:true});
+schema.path('value').validate(function(v){return this.type!=='percentage'||v<=100;},'Percentage cannot exceed 100');
+export default mongoose.models.Coupon || mongoose.model('Coupon', schema);
