@@ -14,3 +14,4 @@ export {default as Review} from './Review.js';
 export {default as Banner} from './Banner.js';
 export {default as StoreSettings} from './StoreSettings.js';
 export {default as CustomGiftBox} from './CustomGiftBox.js';
+export {default as ContactMessage} from './ContactMessage.js';

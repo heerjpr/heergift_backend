@@ -9,6 +9,7 @@ import Cart from '../src/models/Cart.js';
 import Order from '../src/models/Order.js';
 import CustomGiftBox from '../src/models/CustomGiftBox.js';
 import User from '../src/models/User.js';
+import ContactMessage from '../src/models/ContactMessage.js';
 import { normalizePhone, resolveContact } from '../src/routes/auth.js';
 import { verifyCashfreeWebhookSignature } from '../src/services/cashfree.service.js';
 let server,base;
@@ -76,4 +77,16 @@ test('customer login/register validate email or mobile identifier',async()=>{
   assert.equal(r1.status,400);
   const r2=await fetch(base+'/api/v1/auth/customer/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'Asha',identifier:'not-an-email',password:'strongpassword123'})});
   assert.equal(r2.status,400);
+});
+test('ContactMessage validates email or phone and contact endpoints work',async()=>{
+  const emailMsg=new ContactMessage({name:'Asha',email:'asha@example.com',subject:'General Inquiry',message:'Hello, I have a question about hampers.'});
+  assert.equal(emailMsg.validateSync(),undefined);
+  const phoneMsg=new ContactMessage({name:'Ravi',phone:'9876543210',subject:'Order Support',message:'Need an update on my delivery.'});
+  assert.equal(phoneMsg.validateSync(),undefined);
+  const emptyMsg=new ContactMessage({name:'Nobody',subject:'General Inquiry',message:'No contact details provided here.'});
+  assert.ok(emptyMsg.validateSync());
+  const bad=await fetch(base+'/api/v1/contact',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'Asha',subject:'General Inquiry',message:'Missing email and phone number.'})});
+  assert.equal(bad.status,400);
+  const adminRes=await fetch(base+'/api/v1/admin/contact-messages');
+  assert.equal(adminRes.status,401);
 });
