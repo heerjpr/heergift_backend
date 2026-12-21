@@ -13,6 +13,7 @@ import {
 
 const app = express();
 
+
 // Trust Render reverse proxy
 app.set('trust proxy', 1);
 
