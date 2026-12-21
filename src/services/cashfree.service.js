@@ -130,7 +130,9 @@ export async function confirmPaidOrder(orderNumber, cfPaymentId, paidAmountPaise
         order.statusHistory.push({ status: 'confirmed', at: new Date() });
         await order.save({ session });
       }
-      await Cart.updateOne({ user: order.user }, { $set: { items: [] } }, { session });
+      if (order.user) {
+        await Cart.updateOne({ user: order.user }, { $set: { items: [] } }, { session });
+      }
       updatedOrder = order;
     });
     return updatedOrder;
@@ -156,10 +158,23 @@ export async function cancelPendingCashfreeOrder(orderNumber, userId = null) {
         updatedOrder = order;
         return;
       }
+      const restore = new Map();
+      const addRestore = (prod, varId, qty) => {
+        const key = `${prod}:${varId ?? ''}`;
+        const prev = restore.get(key) || { product: prod, variant: varId ?? null, quantity: 0 };
+        prev.quantity += qty;
+        restore.set(key, prev);
+      };
       for (const { item } of order.items) {
+        addRestore(item.product, item.variant, item.quantity);
+        for (const sel of item.customization?.selections || []) {
+          addRestore(sel.product, sel.variant, sel.quantity * item.quantity);
+        }
+      }
+      for (const entry of restore.values()) {
         await Inventory.updateOne(
-          { product: item.product, variant: item.variant ?? null },
-          { $inc: { available: item.quantity } },
+          { product: entry.product, variant: entry.variant },
+          { $inc: { available: entry.quantity } },
           { session }
         );
       }

@@ -32,39 +32,109 @@ const options = {
 // Token expiration
 const ttl = 7 * 86400000;
 
+// Contact helpers
+const emailCheck = z.string().trim().email().toLowerCase();
+export function normalizePhone(value) {
+  const digits = String(value || '').replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+  if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
+  return digits;
+}
+const isValidPhone = (value) => /^\d{10}$/.test(normalizePhone(value));
+
+export function resolveContact(data) {
+  const rawEmail = data.email?.trim() || '';
+  const rawPhone = data.phone?.trim() || '';
+  const rawId = data.identifier?.trim() || '';
+  let email;
+  let phone;
+  if (rawEmail) email = rawEmail.toLowerCase();
+  if (rawPhone) phone = normalizePhone(rawPhone);
+  if (rawId && !email && !phone) {
+    if (rawId.includes('@')) {
+      email = rawId.toLowerCase();
+    } else {
+      phone = normalizePhone(rawId);
+    }
+  }
+  return { email, phone };
+}
+
+function validateContact(data, ctx) {
+  const rawEmail = data.email?.trim() || '';
+  const rawPhone = data.phone?.trim() || '';
+  const rawId = data.identifier?.trim() || '';
+  if (!rawEmail && !rawPhone && !rawId) {
+    ctx.addIssue({ code: 'custom', message: 'Enter an email address or 10-digit mobile number' });
+    return;
+  }
+  if (rawEmail && !emailCheck.safeParse(rawEmail).success) {
+    ctx.addIssue({ code: 'custom', message: 'Enter a valid email address' });
+  }
+  if (rawPhone && !isValidPhone(rawPhone)) {
+    ctx.addIssue({ code: 'custom', message: 'Enter a valid 10-digit mobile number' });
+  }
+  if (rawId && !rawEmail && !rawPhone) {
+    if (rawId.includes('@')) {
+      if (!emailCheck.safeParse(rawId).success) {
+        ctx.addIssue({ code: 'custom', message: 'Enter a valid email address' });
+      }
+    } else if (!isValidPhone(rawId)) {
+      ctx.addIssue({ code: 'custom', message: 'Enter a valid email address or 10-digit mobile number' });
+    }
+  }
+}
+
 // Password validation
 const password = z
   .string()
-  .min(12)
+  .min(12, 'Password must be at least 12 characters')
   .max(72)
-  .refine((v) => Buffer.byteLength(v) <= 72);
+  .refine((v) => Buffer.byteLength(v) <= 72, 'Password is too long');
 
-// Login validation
-const login = z
+const loginPassword = z
+  .string()
+  .min(1, 'Password is required')
+  .max(72)
+  .refine((v) => Buffer.byteLength(v) <= 72, 'Password is too long');
+
+// Admin login validation
+const adminLogin = z
   .object({
-    email: z.string().trim().email().toLowerCase(),
-    password: z
-      .string()
-      .min(1)
-      .max(72)
-      .refine((v) => Buffer.byteLength(v) <= 72),
+    email: emailCheck,
+    password: loginPassword,
   })
   .strict();
 
-// Registration validation
-const registration = login
-  .extend({
-    name: z.string().trim().min(2).max(100),
+// Customer login validation (email OR mobile number)
+const customerLogin = z
+  .object({
+    identifier: z.string().trim().max(200).optional(),
+    email: z.string().trim().max(200).optional(),
+    phone: z.string().trim().max(30).optional(),
+    password: loginPassword,
+  })
+  .strict()
+  .superRefine(validateContact);
+
+// Customer registration validation (email OR mobile number, any one)
+const registration = z
+  .object({
+    name: z.string().trim().min(2, 'Name must be at least 2 characters').max(100),
+    identifier: z.string().trim().max(200).optional(),
+    email: z.string().trim().max(200).optional(),
+    phone: z.string().trim().max(30).optional(),
     password,
   })
-  .strict();
+  .strict()
+  .superRefine(validateContact);
 
 // Parse request body
 function parse(schema, body) {
   const result = schema.safeParse(body);
 
   if (!result.success) {
-    throw fail(400, 'Invalid input');
+    throw fail(400, result.error.issues[0]?.message || 'Invalid input');
   }
 
   return result.data;
@@ -77,12 +147,12 @@ const model = (kind) => (kind === 'admin' ? Admin : User);
 const publicAccount = (account, kind) => ({
   id: account.id,
   name: account.name,
-  email: account.email,
+  email: account.email || null,
   role: kind === 'admin' ? account.role : 'customer',
 
   ...(kind === 'customer'
     ? {
-        phone: account.phone,
+        phone: account.phone || null,
         addresses: account.addresses,
       }
     : {}),
@@ -337,23 +407,27 @@ router.post('/customer/register', limit, async (req, res, next) => {
     secret('access');
     secret('refresh');
 
-    const {
-      name,
-      email,
-      password: plainPassword,
-    } = parse(registration, req.body);
+    const parsed = parse(registration, req.body);
+    const { email, phone } = resolveContact(parsed);
 
     let account;
 
     try {
       account = await User.create({
-        name,
-        email,
-        passwordHash: await bcrypt.hash(plainPassword, 12),
+        name: parsed.name,
+        ...(email ? { email } : {}),
+        ...(phone ? { phone } : {}),
+        passwordHash: await bcrypt.hash(parsed.password, 12),
       });
     } catch (error) {
       if (error.code === 11000) {
-        throw fail(409, 'Email already registered');
+        if (error.keyPattern?.phone) {
+          throw fail(409, 'Mobile number already registered');
+        }
+        if (error.keyPattern?.email) {
+          throw fail(409, 'Email already registered');
+        }
+        throw fail(409, 'Email or mobile number already registered');
       }
 
       throw error;
@@ -378,16 +452,23 @@ for (const kind of ['customer', 'admin']) {
   // LOGIN
   router.post(`/${kind}/login`, limit, async (req, res, next) => {
     try {
-      const {
-        email,
-        password: plainPassword,
-      } = parse(login, req.body);
+      let query;
+      let plainPassword;
+      if (kind === 'admin') {
+        const parsed = parse(adminLogin, req.body);
+        query = { email: parsed.email, active: true };
+        plainPassword = parsed.password;
+      } else {
+        const parsed = parse(customerLogin, req.body);
+        const { email, phone } = resolveContact(parsed);
+        query = email
+          ? { email, active: true }
+          : { phone, active: true };
+        plainPassword = parsed.password;
+      }
 
       const account = await model(kind)
-        .findOne({
-          email,
-          active: true,
-        })
+        .findOne(query)
         .select('+passwordHash');
 
       if (

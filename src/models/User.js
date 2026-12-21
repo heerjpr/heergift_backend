@@ -9,6 +9,6 @@ const slug = { type: String, required: true, trim: true, lowercase: true, unique
 const address = new Schema({ name: str(), phone: str(), line1: str(), line2: str(false), city: str(), state: str(), postalCode: str(), country: {type:String, default:'IN'} }, {_id:false});
 const image = new Schema({ url: str(), publicId: str(false), alt: str(false) }, {_id:false});
 const item = new Schema({ product: ref('Product'), variant: ref('Variant', false), quantity: {...count,min:1}, customization: {message:{type:String,maxlength:500}, recipientName:str(false), selections:[{product:ref('Product'),quantity:{...count,min:1}}]} }, {_id:false});
-const schema = new Schema({name:str(), email:{...str(),lowercase:true,unique:true}, passwordHash:{...str(),select:false}, phone:str(false), addresses:[address], active:{type:Boolean,default:true}}, {timestamps:true});
+const schema = new Schema({name:str(), email:{type:String,trim:true,lowercase:true,sparse:true,unique:true,required:[function(){return !this.phone;},'Email or mobile number is required']}, passwordHash:{...str(),select:false}, phone:{type:String,trim:true,sparse:true,unique:true}, addresses:[address], active:{type:Boolean,default:true}}, {timestamps:true});
 
 export default mongoose.models.User || mongoose.model('User', schema);

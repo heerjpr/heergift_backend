@@ -8,7 +8,7 @@ const status = (values, initial) => ({ type: String, enum: values, default: init
 const slug = { type: String, required: true, trim: true, lowercase: true, unique: true, match: /^[a-z0-9]+(?:-[a-z0-9]+)*$/ };
 const address = new Schema({ name: str(), phone: str(), line1: str(), line2: str(false), city: str(), state: str(), postalCode: str(), country: {type:String, default:'IN'} }, {_id:false});
 const image = new Schema({ url: str(), publicId: str(false), alt: str(false) }, {_id:false});
-const item = new Schema({ product: ref('Product'), variant: ref('Variant', false), quantity: {...count,min:1}, customization: {message:{type:String,maxlength:500}, recipientName:str(false), selections:[{product:ref('Product'),quantity:{...count,min:1}}]} }, {_id:false});
+const item = new Schema({ product: ref('Product'), variant: ref('Variant', false), quantity: {...count,min:1}, customization: {occasion:{type:String,trim:true,maxlength:60}, message:{type:String,maxlength:500}, recipientName:str(false), selections:[{product:ref('Product'), variant:ref('Variant', false), name:str(false), quantity:{...count,min:1}}]} }, {_id:false});
 const schema = new Schema({user:{...ref('User'),unique:true}, items:[item]}, {timestamps:true});
 
 export default mongoose.models.Cart || mongoose.model('Cart', schema);
