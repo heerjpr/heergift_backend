@@ -3,22 +3,30 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
+
 import { env } from './config/env.js';
 import routes from './routes/index.js';
-import { notFound, errorHandler } from './middleware/errors.js';
+import {
+  notFound,
+  errorHandler,
+} from './middleware/errors.js';
 
 const app = express();
 
 // Trust Render reverse proxy
 app.set('trust proxy', 1);
 
-const origins = env.CLIENT_ORIGINS.split(',').map(v => v.trim());
+// Allowed frontend origins
+const origins = env.CLIENT_ORIGINS
+  .split(',')
+  .map((value) => value.trim())
+  .filter(Boolean);
 
 app.disable('x-powered-by');
 
 app.use(helmet());
 
-// CORS Configuration
+// CORS configuration
 app.use(
   cors({
     origin(origin, cb) {
@@ -36,7 +44,7 @@ app.use(
   })
 );
 
-// Rate Limiting
+// Rate limiter
 app.use(
   rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -50,8 +58,10 @@ app.use(
   })
 );
 
+// Cookie parser
 app.use(cookieParser());
 
+// JSON parser
 app.use(
   express.json({
     limit: '1mb',
@@ -61,7 +71,7 @@ app.use(
   })
 );
 
-// Health Check Route
+// Health check
 app.get('/', (req, res) => {
   res.status(200).json({
     success: true,
@@ -69,10 +79,10 @@ app.get('/', (req, res) => {
   });
 });
 
-// API Routes
+// API routes
 app.use('/api/v1', routes);
 
-// Error Handling
+// Error handlers
 app.use(notFound);
 app.use(errorHandler);
 

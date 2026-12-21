@@ -1,41 +1,579 @@
-import {Router} from 'express';
-import {rateLimit} from 'express-rate-limit';
+import { Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import {randomUUID,createHash} from 'node:crypto';
-import {z} from 'zod';
+import { randomUUID, createHash } from 'node:crypto';
+import { z } from 'zod';
+
 import User from '../models/User.js';
 import Admin from '../models/Admin.js';
 import Session from '../models/Session.js';
-import {env} from '../config/env.js';
-const fail=(status,message)=>Object.assign(new Error(message),{status});
-const hash=t=>createHash('sha256').update(t).digest('hex');
-const options={httpOnly:true,secure:env.NODE_ENV==='production',sameSite:'lax',path:'/api/v1'};
-const ttl=7*86400000;
-const password=z.string().min(12).max(72).refine(v=>Buffer.byteLength(v)<=72);
-const login=z.object({email:z.string().trim().email().toLowerCase(),password:z.string().min(1).max(72).refine(v=>Buffer.byteLength(v)<=72)}).strict();
-const registration=login.extend({name:z.string().trim().min(2).max(100),password}).strict();
-function parse(schema,body){const r=schema.safeParse(body);if(!r.success)throw fail(400,'Invalid input');return r.data;}
-const model=k=>k==='admin'?Admin:User;
-const publicAccount=(a,k)=>({id:a.id,name:a.name,email:a.email,role:k==='admin'?a.role:'customer',...(k==='customer'?{phone:a.phone,addresses:a.addresses}:{})});
-function secret(type){const s=type==='access'?env.JWT_ACCESS_SECRET:env.JWT_REFRESH_SECRET;if(!s||s.length<32||env.JWT_ACCESS_SECRET===env.JWT_REFRESH_SECRET)throw fail(503,'Authentication is not configured');return s;}
-function sign(type,a,k,sid){return jwt.sign({kind:k,sid,type},secret(type),{algorithm:'HS256',subject:String(a),jwtid:randomUUID(),issuer:'giftora',audience:type,expiresIn:type==='access'?'15m':'7d'});}
-function verify(type,t,k){try{const p=jwt.verify(t,secret(type),{algorithms:['HS256'],issuer:'giftora',audience:type});if(p.kind!==k||p.type!==type)throw Error();return p;}catch(e){if(e.status===503)throw e;throw fail(401,'Invalid or expired session');}}
-function cookies(res,k,access,refresh){res.cookie(`${k}_access`,access,{...options,maxAge:900000});res.cookie(`${k}_refresh`,refresh,{...options,maxAge:ttl});}
-async function issue(res,a,k){const s=new Session({accountId:a.id,kind:k,expiresAt:new Date(Date.now()+ttl)});const refresh=sign('refresh',a.id,k,s.id);const access=sign('access',a.id,k,s.id);s.tokenHash=hash(refresh);await s.save();cookies(res,k,access,refresh);}
-export const requireAuth=k=>async(req,res,next)=>{const p=verify('access',req.cookies[`${k}_access`],k);const s=await Session.exists({_id:p.sid,accountId:p.sub,kind:k,expiresAt:{$gt:new Date()}});const a=s&&await model(k).findOne({_id:p.sub,active:true});if(!a)throw fail(401,'Session expired');req.account=a;next();};
-export const requireRole=(...roles)=>(req,res,next)=>{if(!roles.includes(req.account?.role))throw fail(403,'Forbidden');next();};
-async function findAccount(type,t,k){if(!t)return null;try{const p=verify(type,t,k);const f={_id:p.sid,accountId:p.sub,kind:k,expiresAt:{$gt:new Date()}};if(type==='refresh')f.tokenHash=hash(t);const s=await Session.exists(f);return s?await model(k).findOne({_id:p.sub,active:true}):null;}catch(e){if(e.status===503)throw e;return null;}}
-const router=Router();
-router.use((req,res,next)=>{if(!['GET','HEAD','OPTIONS'].includes(req.method)){const origin=req.get('origin');if(origin&&!env.CLIENT_ORIGINS.split(',').map(x=>x.trim()).includes(origin))throw fail(403,'Origin not allowed');if(!req.is('application/json'))throw fail(415,'JSON required');}next();});
-const limit=rateLimit({windowMs:15*60000,limit:15,standardHeaders:'draft-7',legacyHeaders:false});
-router.post('/customer/register',limit,async(req,res)=>{secret('access');secret('refresh');const {name,email,password:p}=parse(registration,req.body);let a;try{a=await User.create({name,email,passwordHash:await bcrypt.hash(p,12)});}catch(e){if(e.code===11000)throw fail(409,'Email already registered');throw e;}await issue(res,a,'customer');res.status(201).json({success:true,data:publicAccount(a,'customer')});});
-for(const k of ['customer','admin']){
-router.post(`/${k}/login`,limit,async(req,res)=>{const {email,password:p}=parse(login,req.body);const a=await model(k).findOne({email,active:true}).select('+passwordHash');if(!a||!await bcrypt.compare(p,a.passwordHash))throw fail(401,'Invalid credentials');await issue(res,a,k);res.json({success:true,data:publicAccount(a,k)});});
-router.post(`/${k}/refresh`,async(req,res)=>{const t=req.cookies[`${k}_refresh`];const p=verify('refresh',t,k);const a=await model(k).findOne({_id:p.sub,active:true});if(!a)throw fail(401,'Invalid session');const refresh=sign('refresh',a.id,k,p.sid);const access=sign('access',a.id,k,p.sid);const s=await Session.findOneAndUpdate({_id:p.sid,accountId:a.id,kind:k,tokenHash:hash(t),expiresAt:{$gt:new Date()}},{$set:{tokenHash:hash(refresh),expiresAt:new Date(Date.now()+ttl)}});if(!s)throw fail(401,'Refresh token already used or expired');cookies(res,k,access,refresh);res.json({success:true,data:publicAccount(a,k)});});
-router.post(`/${k}/logout`,async(req,res)=>{const t=req.cookies[`${k}_refresh`];if(t)await Session.deleteOne({kind:k,tokenHash:hash(t)});for(const type of ['access','refresh'])res.clearCookie(`${k}_${type}`,options);res.json({success:true});});
-router.get(`/${k}/session`,async(req,res)=>{const a=await findAccount('access',req.cookies?.[`${k}_access`],k);if(a)return res.json({success:true,data:publicAccount(a,k),refreshable:false});const refreshable=Boolean(await findAccount('refresh',req.cookies?.[`${k}_refresh`],k));res.json({success:true,data:null,refreshable});});
-router.get(`/${k}/me`,requireAuth(k),(req,res)=>res.json({success:true,data:publicAccount(req.account,k)}));
-router.patch(`/${k}/me`,requireAuth(k),async(req,res)=>{const data=parse(z.object({name:z.string().trim().min(2).max(100)}).strict(),req.body);req.account.name=data.name;await req.account.save();res.json({success:true,data:publicAccount(req.account,k)});});
+import { env } from '../config/env.js';
+
+// Environment
+const isProduction = env.NODE_ENV === 'production';
+
+// Error helper
+const fail = (status, message) =>
+  Object.assign(new Error(message), { status });
+
+// Token hash
+const hash = (token) =>
+  createHash('sha256').update(token).digest('hex');
+
+// Cookie configuration
+const options = {
+  httpOnly: true,
+  secure: isProduction,
+  sameSite: isProduction ? 'none' : 'lax',
+  path: '/api/v1',
+};
+
+// Token expiration
+const ttl = 7 * 86400000;
+
+// Password validation
+const password = z
+  .string()
+  .min(12)
+  .max(72)
+  .refine((v) => Buffer.byteLength(v) <= 72);
+
+// Login validation
+const login = z
+  .object({
+    email: z.string().trim().email().toLowerCase(),
+    password: z
+      .string()
+      .min(1)
+      .max(72)
+      .refine((v) => Buffer.byteLength(v) <= 72),
+  })
+  .strict();
+
+// Registration validation
+const registration = login
+  .extend({
+    name: z.string().trim().min(2).max(100),
+    password,
+  })
+  .strict();
+
+// Parse request body
+function parse(schema, body) {
+  const result = schema.safeParse(body);
+
+  if (!result.success) {
+    throw fail(400, 'Invalid input');
+  }
+
+  return result.data;
 }
+
+// Select account model
+const model = (kind) => (kind === 'admin' ? Admin : User);
+
+// Public account response
+const publicAccount = (account, kind) => ({
+  id: account.id,
+  name: account.name,
+  email: account.email,
+  role: kind === 'admin' ? account.role : 'customer',
+
+  ...(kind === 'customer'
+    ? {
+        phone: account.phone,
+        addresses: account.addresses,
+      }
+    : {}),
+});
+
+// JWT secret
+function secret(type) {
+  const value =
+    type === 'access'
+      ? env.JWT_ACCESS_SECRET
+      : env.JWT_REFRESH_SECRET;
+
+  if (
+    !value ||
+    value.length < 32 ||
+    env.JWT_ACCESS_SECRET === env.JWT_REFRESH_SECRET
+  ) {
+    throw fail(503, 'Authentication is not configured');
+  }
+
+  return value;
+}
+
+// Generate JWT token
+function sign(type, accountId, kind, sessionId) {
+  return jwt.sign(
+    {
+      kind,
+      sid: sessionId,
+      type,
+    },
+    secret(type),
+    {
+      algorithm: 'HS256',
+      subject: String(accountId),
+      jwtid: randomUUID(),
+      issuer: 'giftora',
+      audience: type,
+      expiresIn: type === 'access' ? '15m' : '7d',
+    }
+  );
+}
+
+// Verify JWT token
+function verify(type, token, kind) {
+  if (!token) {
+    throw fail(401, `${type} token missing`);
+  }
+
+  let payload;
+
+  try {
+    payload = jwt.verify(token, secret(type), {
+      algorithms: ['HS256'],
+      issuer: 'giftora',
+      audience: type,
+    });
+  } catch (error) {
+    if (error.status === 503) {
+      throw error;
+    }
+
+    if (error.name === 'TokenExpiredError') {
+      throw fail(401, `${type} token expired`);
+    }
+
+    throw fail(401, 'Invalid or expired session');
+  }
+
+  if (
+    typeof payload !== 'object' ||
+    payload.kind !== kind ||
+    payload.type !== type ||
+    !payload.sid ||
+    !payload.sub
+  ) {
+    throw fail(401, 'Invalid session token');
+  }
+
+  return payload;
+}
+
+// Set authentication cookies
+function cookies(res, kind, access, refresh) {
+  res.cookie(`${kind}_access`, access, {
+    ...options,
+    maxAge: 15 * 60 * 1000,
+  });
+
+  res.cookie(`${kind}_refresh`, refresh, {
+    ...options,
+    maxAge: ttl,
+  });
+}
+
+// Create new session
+async function issue(res, account, kind) {
+  const session = new Session({
+    accountId: account.id,
+    kind,
+    expiresAt: new Date(Date.now() + ttl),
+  });
+
+  const refresh = sign(
+    'refresh',
+    account.id,
+    kind,
+    session.id
+  );
+
+  const access = sign(
+    'access',
+    account.id,
+    kind,
+    session.id
+  );
+
+  session.tokenHash = hash(refresh);
+
+  await session.save();
+
+  cookies(res, kind, access, refresh);
+}
+
+// Authentication middleware
+export const requireAuth = (kind) =>
+  async (req, res, next) => {
+    try {
+      const token = req.cookies?.[`${kind}_access`];
+
+      const payload = verify('access', token, kind);
+
+      const session = await Session.exists({
+        _id: payload.sid,
+        accountId: payload.sub,
+        kind,
+        expiresAt: {
+          $gt: new Date(),
+        },
+      });
+
+      const account =
+        session &&
+        (await model(kind).findOne({
+          _id: payload.sub,
+          active: true,
+        }));
+
+      if (!account) {
+        throw fail(401, 'Session expired');
+      }
+
+      req.account = account;
+
+      next();
+    } catch (error) {
+      next(error);
+    }
+  };
+
+// Role authorization middleware
+export const requireRole =
+  (...roles) =>
+  (req, res, next) => {
+    if (!roles.includes(req.account?.role)) {
+      return next(fail(403, 'Forbidden'));
+    }
+
+    next();
+  };
+
+// Find account using token
+async function findAccount(type, token, kind) {
+  if (!token) return null;
+
+  try {
+    const payload = verify(type, token, kind);
+
+    const filter = {
+      _id: payload.sid,
+      accountId: payload.sub,
+      kind,
+      expiresAt: {
+        $gt: new Date(),
+      },
+    };
+
+    if (type === 'refresh') {
+      filter.tokenHash = hash(token);
+    }
+
+    const session = await Session.exists(filter);
+
+    if (!session) return null;
+
+    return await model(kind).findOne({
+      _id: payload.sub,
+      active: true,
+    });
+  } catch (error) {
+    if (error.status === 503) {
+      throw error;
+    }
+
+    return null;
+  }
+}
+
+const router = Router();
+
+// Allowed frontend origins
+const allowedOrigins = env.CLIENT_ORIGINS
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+// Request validation
+router.use((req, res, next) => {
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+    const origin = req.get('origin');
+
+    if (origin && !allowedOrigins.includes(origin)) {
+      return next(fail(403, 'Origin not allowed'));
+    }
+
+    if (!req.is('application/json')) {
+      return next(fail(415, 'JSON required'));
+    }
+  }
+
+  next();
+});
+
+// Authentication rate limiter
+const limit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 15,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: 'Too many attempts. Please try again later.',
+  },
+});
+
+// ==========================================
+// CUSTOMER REGISTRATION
+// ==========================================
+
+router.post('/customer/register', limit, async (req, res, next) => {
+  try {
+    secret('access');
+    secret('refresh');
+
+    const {
+      name,
+      email,
+      password: plainPassword,
+    } = parse(registration, req.body);
+
+    let account;
+
+    try {
+      account = await User.create({
+        name,
+        email,
+        passwordHash: await bcrypt.hash(plainPassword, 12),
+      });
+    } catch (error) {
+      if (error.code === 11000) {
+        throw fail(409, 'Email already registered');
+      }
+
+      throw error;
+    }
+
+    await issue(res, account, 'customer');
+
+    res.status(201).json({
+      success: true,
+      data: publicAccount(account, 'customer'),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// ==========================================
+// ADMIN & CUSTOMER AUTHENTICATION
+// ==========================================
+
+for (const kind of ['customer', 'admin']) {
+  // LOGIN
+  router.post(`/${kind}/login`, limit, async (req, res, next) => {
+    try {
+      const {
+        email,
+        password: plainPassword,
+      } = parse(login, req.body);
+
+      const account = await model(kind)
+        .findOne({
+          email,
+          active: true,
+        })
+        .select('+passwordHash');
+
+      if (
+        !account ||
+        !(await bcrypt.compare(
+          plainPassword,
+          account.passwordHash
+        ))
+      ) {
+        throw fail(401, 'Invalid credentials');
+      }
+
+      await issue(res, account, kind);
+
+      res.json({
+        success: true,
+        data: publicAccount(account, kind),
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // REFRESH TOKEN
+  router.post(`/${kind}/refresh`, async (req, res, next) => {
+    try {
+      const token = req.cookies?.[`${kind}_refresh`];
+
+      const payload = verify('refresh', token, kind);
+
+      const account = await model(kind).findOne({
+        _id: payload.sub,
+        active: true,
+      });
+
+      if (!account) {
+        throw fail(401, 'Invalid session');
+      }
+
+      const refresh = sign(
+        'refresh',
+        account.id,
+        kind,
+        payload.sid
+      );
+
+      const access = sign(
+        'access',
+        account.id,
+        kind,
+        payload.sid
+      );
+
+      const session = await Session.findOneAndUpdate(
+        {
+          _id: payload.sid,
+          accountId: account.id,
+          kind,
+          tokenHash: hash(token),
+          expiresAt: {
+            $gt: new Date(),
+          },
+        },
+        {
+          $set: {
+            tokenHash: hash(refresh),
+            expiresAt: new Date(Date.now() + ttl),
+          },
+        }
+      );
+
+      if (!session) {
+        throw fail(401, 'Refresh token already used or expired');
+      }
+
+      cookies(res, kind, access, refresh);
+
+      res.json({
+        success: true,
+        data: publicAccount(account, kind),
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // LOGOUT
+  router.post(`/${kind}/logout`, async (req, res, next) => {
+    try {
+      const token = req.cookies?.[`${kind}_refresh`];
+
+      if (token) {
+        await Session.deleteOne({
+          kind,
+          tokenHash: hash(token),
+        });
+      }
+
+      for (const type of ['access', 'refresh']) {
+        res.clearCookie(`${kind}_${type}`, options);
+      }
+
+      res.json({
+        success: true,
+        message: 'Logged out successfully',
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // CHECK SESSION
+  router.get(`/${kind}/session`, async (req, res, next) => {
+    try {
+      const account = await findAccount(
+        'access',
+        req.cookies?.[`${kind}_access`],
+        kind
+      );
+
+      if (account) {
+        return res.json({
+          success: true,
+          data: publicAccount(account, kind),
+          refreshable: false,
+        });
+      }
+
+      const refreshable = Boolean(
+        await findAccount(
+          'refresh',
+          req.cookies?.[`${kind}_refresh`],
+          kind
+        )
+      );
+
+      res.json({
+        success: true,
+        data: null,
+        refreshable,
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // GET CURRENT ACCOUNT
+  router.get(
+    `/${kind}/me`,
+    requireAuth(kind),
+    (req, res) => {
+      res.json({
+        success: true,
+        data: publicAccount(req.account, kind),
+      });
+    }
+  );
+
+  // UPDATE ACCOUNT
+  router.patch(
+    `/${kind}/me`,
+    requireAuth(kind),
+    async (req, res, next) => {
+      try {
+        const data = parse(
+          z
+            .object({
+              name: z.string().trim().min(2).max(100),
+            })
+            .strict(),
+          req.body
+        );
+
+        req.account.name = data.name;
+
+        await req.account.save();
+
+        res.json({
+          success: true,
+          data: publicAccount(req.account, kind),
+        });
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+}
+
 export default router;
