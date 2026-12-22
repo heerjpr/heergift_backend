@@ -81,8 +81,8 @@ router.get('/store/contact', async (req, res, next) => {
     res.json({
       success: true,
       data: {
-        name: settings?.name || 'Giftora',
-        email: settings?.email || 'hello@giftora.example',
+        name: settings?.name || 'Heergift Collection',
+        email: settings?.email || 'hello@heergiftcollection.example',
         phone: settings?.phone || '+91 00000 00000',
         location: 'Jaipur, Rajasthan, India',
         hours: 'Mon – Sat, 10:00 AM – 7:00 PM IST'

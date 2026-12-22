@@ -76,7 +76,7 @@ app.use(
 app.get('/', (req, res) => {
   res.status(200).json({
     success: true,
-    message: 'Giftora API is running successfully',
+    message: 'Heergift Collection API is running successfully',
   });
 });
 

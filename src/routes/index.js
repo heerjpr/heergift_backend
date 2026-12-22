@@ -18,7 +18,7 @@ router.use(shopping);
 router.use(orders);
 router.use(catalog);
 router.use(contact);
-router.get('/', (req,res)=>res.json({success:true,message:'Giftora API',version:'v1'}));
+router.get('/', (req,res)=>res.json({success:true,message:'Heergift Collection API',version:'v1'}));
 router.get('/health',health);
 router.get('/payments/cashfree/config',(req,res)=>res.json({success:true,data:isCashfreeConfigured()}));
 router.post('/payments/cashfree/webhook',async(req,res)=>{

@@ -9,6 +9,6 @@ const slug = { type: String, required: true, trim: true, lowercase: true, unique
 const address = new Schema({ name: str(), phone: str(), line1: str(), line2: str(false), city: str(), state: str(), postalCode: str(), country: {type:String, default:'IN'} }, {_id:false});
 const image = new Schema({ url: str(), publicId: str(false), alt: str(false) }, {_id:false});
 const item = new Schema({ product: ref('Product'), variant: ref('Variant', false), quantity: {...count,min:1}, customization: {message:{type:String,maxlength:500}, recipientName:str(false), selections:[{product:ref('Product'),quantity:{...count,min:1}}]} }, {_id:false});
-const schema = new Schema({key:{type:String,enum:['store'],default:'store',unique:true}, name:{type:String,default:'Giftora'}, email:str(false), phone:str(false), shippingFee:{...money,default:0}, freeShippingThreshold:{...money,required:false}, policies:{privacy:String,terms:String,shippingReturn:String}, homepage:{type:Schema.Types.Mixed,default:()=>({})}}, {timestamps:true});
+const schema = new Schema({key:{type:String,enum:['store'],default:'store',unique:true}, name:{type:String,default:'Heergift Collection'}, email:str(false), phone:str(false), shippingFee:{...money,default:0}, freeShippingThreshold:{...money,required:false}, policies:{privacy:String,terms:String,shippingReturn:String}, homepage:{type:Schema.Types.Mixed,default:()=>({})}}, {timestamps:true});
 
 export default mongoose.models.StoreSettings || mongoose.model('StoreSettings', schema);
